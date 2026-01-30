@@ -1,6 +1,10 @@
 /**
  * Settings.json Generator
  * Creates .claude/settings.json with V3-optimized hook configurations
+ *
+ * Generated bash hook commands use ${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest}
+ * so that setting the CLAUDE_FLOW_CLI environment variable (e.g. to "claude-flow"
+ * for a global/linked install) overrides the npx invocation without re-running init.
  */
 
 import type { InitOptions, HooksConfig } from './types.js';
@@ -28,6 +32,7 @@ export function generateSettings(options: InitOptions): object {
     allow: [
       'Bash(npx claude-flow:*)',
       'Bash(npx @claude-flow/cli:*)',
+      'Bash(claude-flow:*)',
       'mcp__claude-flow__:*',
     ],
     // Auto-deny dangerous operations
@@ -124,10 +129,10 @@ function generateStatusLineConfig(options: InitOptions): object {
   const config = options.statusline;
 
   // Build the command that generates the statusline
-  // Uses npx @claude-flow/cli@latest (or @alpha) to run the hooks statusline command
+  // Uses ${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} (or @alpha) to run the hooks statusline command
   // Falls back to local helper script or simple "V3" if CLI not available
   // Default: full multi-line statusline with progress bars, metrics, and architecture status
-  const statuslineCommand = 'npx @claude-flow/cli@latest hooks statusline 2>/dev/null || node .claude/helpers/statusline.cjs 2>/dev/null || echo "▊ Claude Flow V3"';
+  const statuslineCommand = '${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} hooks statusline 2>/dev/null || node .claude/helpers/statusline.cjs 2>/dev/null || echo "▊ Claude Flow V3"';
 
   return {
     // Type must be "command" for Claude Code validation
@@ -156,7 +161,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: '[ -n "$TOOL_INPUT_file_path" ] && npx @claude-flow/cli@latest hooks pre-edit --file "$TOOL_INPUT_file_path" 2>/dev/null || true',
+            command: '[ -n "$TOOL_INPUT_file_path" ] && ${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} hooks pre-edit --file "$TOOL_INPUT_file_path" 2>/dev/null || true',
             timeout: config.timeout,
             continueOnError: true,
           },
@@ -168,7 +173,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: '[ -n "$TOOL_INPUT_command" ] && npx @claude-flow/cli@latest hooks pre-command --command "$TOOL_INPUT_command" 2>/dev/null || true',
+            command: '[ -n "$TOOL_INPUT_command" ] && ${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} hooks pre-command --command "$TOOL_INPUT_command" 2>/dev/null || true',
             timeout: config.timeout,
             continueOnError: true,
           },
@@ -180,7 +185,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: '[ -n "$TOOL_INPUT_prompt" ] && npx @claude-flow/cli@latest hooks pre-task --task-id "task-$(date +%s)" --description "$TOOL_INPUT_prompt" 2>/dev/null || true',
+            command: '[ -n "$TOOL_INPUT_prompt" ] && ${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} hooks pre-task --task-id "task-$(date +%s)" --description "$TOOL_INPUT_prompt" 2>/dev/null || true',
             timeout: config.timeout,
             continueOnError: true,
           },
@@ -198,7 +203,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: '[ -n "$TOOL_INPUT_file_path" ] && npx @claude-flow/cli@latest hooks post-edit --file "$TOOL_INPUT_file_path" --success "${TOOL_SUCCESS:-true}" 2>/dev/null || true',
+            command: '[ -n "$TOOL_INPUT_file_path" ] && ${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} hooks post-edit --file "$TOOL_INPUT_file_path" --success "${TOOL_SUCCESS:-true}" 2>/dev/null || true',
             timeout: config.timeout,
             continueOnError: true,
           },
@@ -210,7 +215,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: '[ -n "$TOOL_INPUT_command" ] && npx @claude-flow/cli@latest hooks post-command --command "$TOOL_INPUT_command" --success "${TOOL_SUCCESS:-true}" 2>/dev/null || true',
+            command: '[ -n "$TOOL_INPUT_command" ] && ${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} hooks post-command --command "$TOOL_INPUT_command" --success "${TOOL_SUCCESS:-true}" 2>/dev/null || true',
             timeout: config.timeout,
             continueOnError: true,
           },
@@ -222,7 +227,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: '[ -n "$TOOL_RESULT_agent_id" ] && npx @claude-flow/cli@latest hooks post-task --task-id "$TOOL_RESULT_agent_id" --success "${TOOL_SUCCESS:-true}" 2>/dev/null || true',
+            command: '[ -n "$TOOL_RESULT_agent_id" ] && ${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} hooks post-task --task-id "$TOOL_RESULT_agent_id" --success "${TOOL_SUCCESS:-true}" 2>/dev/null || true',
             timeout: config.timeout,
             continueOnError: true,
           },
@@ -238,7 +243,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: '[ -n "$PROMPT" ] && npx @claude-flow/cli@latest hooks route --task "$PROMPT" || true',
+            command: '[ -n "$PROMPT" ] && ${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} hooks route --task "$PROMPT" || true',
             timeout: config.timeout,
             continueOnError: true,
           },
@@ -254,13 +259,13 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: 'npx @claude-flow/cli@latest daemon start --quiet 2>/dev/null || true',
+            command: '${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} daemon start --quiet 2>/dev/null || true',
             timeout: 5000,
             continueOnError: true,
           },
           {
             type: 'command',
-            command: '[ -n "$SESSION_ID" ] && npx @claude-flow/cli@latest hooks session-restore --session-id "$SESSION_ID" 2>/dev/null || true',
+            command: '[ -n "$SESSION_ID" ] && ${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} hooks session-restore --session-id "$SESSION_ID" 2>/dev/null || true',
             timeout: 10000,
             continueOnError: true,
           },
@@ -292,7 +297,7 @@ function generateHooksConfig(config: HooksConfig): object {
         hooks: [
           {
             type: 'command',
-            command: '[ -n "$NOTIFICATION_MESSAGE" ] && npx @claude-flow/cli@latest memory store --namespace notifications --key "notify-$(date +%s)" --value "$NOTIFICATION_MESSAGE" 2>/dev/null || true',
+            command: '[ -n "$NOTIFICATION_MESSAGE" ] && ${CLAUDE_FLOW_CLI:-npx @claude-flow/cli@latest} memory store --namespace notifications --key "notify-$(date +%s)" --value "$NOTIFICATION_MESSAGE" 2>/dev/null || true',
             timeout: 3000,
             continueOnError: true,
           },

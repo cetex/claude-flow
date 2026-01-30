@@ -2,6 +2,10 @@
  * MCP Configuration Generator
  * Creates .mcp.json for Claude Code MCP server integration
  * Handles cross-platform compatibility (Windows requires cmd /c wrapper)
+ *
+ * Respects the CLAUDE_FLOW_CLI environment variable at init time.
+ * If set (e.g. to "claude-flow" for a global/linked install), the generated
+ * .mcp.json will use that binary directly instead of npx.
  */
 
 import type { InitOptions, MCPConfig } from './types.js';
@@ -40,6 +44,29 @@ function createMCPServerEntry(
 }
 
 /**
+ * Generate MCP server entry for the claude-flow CLI itself.
+ * Uses CLAUDE_FLOW_CLI env var if set, otherwise falls back to npx.
+ */
+function createClaudeFlowMCPEntry(
+  subcommandArgs: string[],
+  env: Record<string, string>,
+  additionalProps: Record<string, unknown> = {}
+): object {
+  const cliOverride = process.env.CLAUDE_FLOW_CLI;
+
+  if (cliOverride) {
+    return {
+      command: cliOverride,
+      args: subcommandArgs,
+      env,
+      ...additionalProps,
+    };
+  }
+
+  return createMCPServerEntry(['@claude-flow/cli@latest', ...subcommandArgs], env, additionalProps);
+}
+
+/**
  * Generate MCP configuration
  */
 export function generateMCPConfig(options: InitOptions): object {
@@ -47,9 +74,10 @@ export function generateMCPConfig(options: InitOptions): object {
   const mcpServers: Record<string, object> = {};
 
   // Claude Flow MCP server (core)
+  // Uses CLAUDE_FLOW_CLI env var if set, otherwise falls back to npx
   if (config.claudeFlow) {
-    mcpServers['claude-flow'] = createMCPServerEntry(
-      ['@claude-flow/cli@latest', 'mcp', 'start'],
+    mcpServers['claude-flow'] = createClaudeFlowMCPEntry(
+      ['mcp', 'start'],
       {
         CLAUDE_FLOW_MODE: 'v3',
         CLAUDE_FLOW_HOOKS_ENABLED: 'true',

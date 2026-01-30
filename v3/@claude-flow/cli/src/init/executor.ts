@@ -12,7 +12,7 @@ import { dirname } from 'path';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 import type { InitOptions, InitResult, PlatformInfo } from './types.js';
-import { detectPlatform, DEFAULT_INIT_OPTIONS } from './types.js';
+import { detectPlatform, DEFAULT_INIT_OPTIONS, FULL_INIT_OPTIONS } from './types.js';
 import { generateSettingsJson } from './settings-generator.js';
 import { generateMCPJson } from './mcp-generator.js';
 import { generateStatuslineScript, generateStatuslineHook } from './statusline-generator.js';
@@ -24,6 +24,31 @@ import {
   generateMemoryHelper,
 } from './helpers-generator.js';
 import { generateClaudeMd, generateMinimalClaudeMd } from './claudemd-generator.js';
+
+/** Detect CLI invocation context: env override > direct binary > npx default. */
+function resolveCliDefault(): string {
+  if (process.env.CLAUDE_FLOW_CLI) return process.env.CLAUDE_FLOW_CLI;
+  const isNpx = process.argv[1]?.includes('_npx') || process.env.npm_execpath?.includes('npx');
+  return isNpx ? 'npx @claude-flow/cli@latest' : 'claude-flow';
+}
+
+/** Replace hardcoded npx claude-flow invocations with the detected CLI command. */
+function templateCliRefs(content: string, cliDefault: string): string {
+  return content
+    // Strip ${CLAUDE_FLOW_CLI:-...} bash expansion wrappers
+    .replace(/\$\{CLAUDE_FLOW_CLI:-[^}]+\}/g, cliDefault)
+    // npx [-flags] claude-flow@tag or npx [-flags] @claude-flow/cli@tag
+    .replace(/npx\s+(?:-\S+\s+)*(?:claude-flow@\S+|@claude-flow\/cli@\S+)/g, cliDefault)
+    // npx [-flags] @claude-flow/cli (no version tag)
+    .replace(/npx\s+(?:-\S+\s+)*@claude-flow\/cli(?!@)/g, cliDefault)
+    // bare npx [-flags] claude-flow (no version tag, not followed by @)
+    .replace(/npx\s+(?:-\S+\s+)*claude-flow(?![@\w/])/g, cliDefault);
+}
+
+/** Convenience: resolve CLI default and apply template in one call. */
+function transformCliRefs(content: string): string {
+  return templateCliRefs(content, resolveCliDefault());
+}
 
 /**
  * Skills to copy based on configuration
@@ -245,6 +270,8 @@ export interface UpgradeResult {
   addedSkills?: string[];
   addedAgents?: string[];
   addedCommands?: string[];
+  /** Reference files written by --refresh for user to compare/merge */
+  referenceFiles?: string[];
 }
 
 /**
@@ -360,7 +387,7 @@ export async function executeUpgrade(targetDir: string): Promise<UpgradeResult> 
         cvesFixed: 0,
         totalCves: 3,
         lastScan: null,
-        _note: 'Run: npx @claude-flow/cli@latest security scan'
+        _note: `Run: ${resolveCliDefault()} security scan`
       };
       fs.writeFileSync(auditPath, JSON.stringify(audit, null, 2), 'utf-8');
       result.created.push('.claude-flow/security/audit-status.json');
@@ -436,7 +463,7 @@ export async function executeUpgradeWithMissing(targetDir: string): Promise<Upgr
         }
 
         if (sourceExists && !targetExists) {
-          copyDirRecursive(sourcePath, targetPath);
+          copyDirRecursive(sourcePath, targetPath, transformCliRefs);
           result.addedSkills.push(skillName);
           result.created.push(`.claude/skills/${skillName}`);
         }
@@ -451,7 +478,7 @@ export async function executeUpgradeWithMissing(targetDir: string): Promise<Upgr
         const targetPath = path.join(agentsDir, agentCategory);
 
         if (fs.existsSync(sourcePath) && !fs.existsSync(targetPath)) {
-          copyDirRecursive(sourcePath, targetPath);
+          copyDirRecursive(sourcePath, targetPath, transformCliRefs);
           result.addedAgents.push(agentCategory);
           result.created.push(`.claude/agents/${agentCategory}`);
         }
@@ -467,9 +494,10 @@ export async function executeUpgradeWithMissing(targetDir: string): Promise<Upgr
 
         if (fs.existsSync(sourcePath) && !fs.existsSync(targetPath)) {
           if (fs.statSync(sourcePath).isDirectory()) {
-            copyDirRecursive(sourcePath, targetPath);
+            copyDirRecursive(sourcePath, targetPath, transformCliRefs);
           } else {
-            fs.copyFileSync(sourcePath, targetPath);
+            const raw = fs.readFileSync(sourcePath, 'utf-8');
+            fs.writeFileSync(targetPath, transformCliRefs(raw), 'utf-8');
           }
           result.addedCommands.push(cmdName);
           result.created.push(`.claude/commands/${cmdName}`);
@@ -479,6 +507,74 @@ export async function executeUpgradeWithMissing(targetDir: string): Promise<Upgr
 
   } catch (error) {
     result.errors.push(`Add missing failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  return result;
+}
+
+/**
+ * Execute upgrade with --refresh flag
+ * Overwrites all generated content files (agents, skills, commands, helpers,
+ * CLAUDE.md, CAPABILITIES.md) from source with current CLI command templating.
+ * Preserves user-customized files (settings.json, .mcp.json) and runtime data.
+ */
+export async function executeUpgradeRefresh(targetDir: string): Promise<UpgradeResult> {
+  // 1. Normal upgrade first (statusline + missing metrics)
+  const result = await executeUpgrade(targetDir);
+  if (!result.success) return result;
+
+  // 2. Re-init content files with force using full options
+  const options: InitOptions = {
+    ...FULL_INIT_OPTIONS,
+    targetDir,
+    force: true,
+  };
+
+  const refreshResult: InitResult = {
+    success: true,
+    platform: detectPlatform(),
+    created: { directories: [], files: [] },
+    skipped: [],
+    errors: [],
+    summary: { skillsCount: 0, commandsCount: 0, agentsCount: 0, hooksEnabled: 0 },
+  };
+
+  try {
+    // Ensure target directories exist
+    const dirs = [
+      '.claude/agents', '.claude/skills', '.claude/commands',
+      '.claude/helpers', '.claude-flow',
+    ];
+    for (const dir of dirs) {
+      fs.mkdirSync(path.join(targetDir, dir), { recursive: true });
+    }
+
+    await copyAgents(targetDir, options, refreshResult);
+    await copySkills(targetDir, options, refreshResult);
+    await copyCommands(targetDir, options, refreshResult);
+    await writeHelpers(targetDir, options, refreshResult);
+    await writeCapabilitiesDoc(targetDir, options, refreshResult);
+    await writeClaudeMd(targetDir, options, refreshResult);
+
+    // All files in refreshResult.created were overwritten (not newly created)
+    result.updated.push(...refreshResult.created.files);
+
+    // 3. Write reference copies of user-customized files so the user can diff/merge
+    const referenceFiles: string[] = [];
+
+    const settingsRefPath = path.join(targetDir, '.claude', 'settings.refresh.json');
+    const settingsContent = transformCliRefs(generateSettingsJson(options));
+    fs.writeFileSync(settingsRefPath, settingsContent, 'utf-8');
+    referenceFiles.push('.claude/settings.refresh.json');
+
+    const mcpRefPath = path.join(targetDir, '.mcp.refresh.json');
+    const mcpContent = transformCliRefs(generateMCPJson(options));
+    fs.writeFileSync(mcpRefPath, mcpContent, 'utf-8');
+    referenceFiles.push('.mcp.refresh.json');
+
+    result.referenceFiles = referenceFiles;
+  } catch (error) {
+    result.errors.push(`Refresh failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   return result;
@@ -521,7 +617,7 @@ async function writeSettings(
     return;
   }
 
-  const content = generateSettingsJson(options);
+  const content = transformCliRefs(generateSettingsJson(options));
   fs.writeFileSync(settingsPath, content, 'utf-8');
   result.created.files.push('.claude/settings.json');
 }
@@ -541,7 +637,7 @@ async function writeMCPConfig(
     return;
   }
 
-  const content = generateMCPJson(options);
+  const content = transformCliRefs(generateMCPJson(options));
   fs.writeFileSync(mcpPath, content, 'utf-8');
   result.created.files.push('.mcp.json');
 }
@@ -586,7 +682,7 @@ async function copySkills(
 
     if (fs.existsSync(sourcePath)) {
       if (!fs.existsSync(targetPath) || options.force) {
-        copyDirRecursive(sourcePath, targetPath);
+        copyDirRecursive(sourcePath, targetPath, transformCliRefs);
         result.created.files.push(`.claude/skills/${skillName}`);
         result.summary.skillsCount++;
       } else {
@@ -638,9 +734,11 @@ async function copyCommands(
     if (fs.existsSync(sourcePath)) {
       if (!fs.existsSync(targetPath) || options.force) {
         if (fs.statSync(sourcePath).isDirectory()) {
-          copyDirRecursive(sourcePath, targetPath);
+          copyDirRecursive(sourcePath, targetPath, transformCliRefs);
         } else {
-          fs.copyFileSync(sourcePath, targetPath);
+          // Apply CLI ref transform for text command files
+          const raw = fs.readFileSync(sourcePath, 'utf-8');
+          fs.writeFileSync(targetPath, transformCliRefs(raw), 'utf-8');
         }
         result.created.files.push(`.claude/commands/${cmdName}`);
         result.summary.commandsCount++;
@@ -695,7 +793,7 @@ async function copyAgents(
 
     if (fs.existsSync(sourcePath)) {
       if (!fs.existsSync(targetPath) || options.force) {
-        copyDirRecursive(sourcePath, targetPath);
+        copyDirRecursive(sourcePath, targetPath, transformCliRefs);
         // Count agent files (.yaml and .md)
         const yamlFiles = countFiles(sourcePath, '.yaml');
         const mdFiles = countFiles(sourcePath, '.md');
@@ -783,7 +881,9 @@ async function writeHelpers(
       if (!fs.statSync(sourcePath).isFile()) continue;
 
       if (!fs.existsSync(destPath) || options.force) {
-        fs.copyFileSync(sourcePath, destPath);
+        // Apply CLI ref transform to helper text files
+        const raw = fs.readFileSync(sourcePath, 'utf-8');
+        fs.writeFileSync(destPath, transformCliRefs(raw), 'utf-8');
 
         // Make shell scripts and mjs files executable
         if (file.endsWith('.sh') || file.endsWith('.mjs')) {
@@ -815,7 +915,7 @@ async function writeHelpers(
     const filePath = path.join(helpersDir, name);
 
     if (!fs.existsSync(filePath) || options.force) {
-      fs.writeFileSync(filePath, content, 'utf-8');
+      fs.writeFileSync(filePath, transformCliRefs(content), 'utf-8');
 
       // Make shell scripts executable
       if (!name.endsWith('.js')) {
@@ -924,7 +1024,7 @@ async function writeStatusline(
       const filePath = path.join(helpersDir, name);
 
       if (!fs.existsSync(filePath) || options.force) {
-        fs.writeFileSync(filePath, content, 'utf-8');
+        fs.writeFileSync(filePath, transformCliRefs(content), 'utf-8');
         result.created.files.push(`.claude/helpers/${name}`);
       } else {
         result.skipped.push(`.claude/helpers/${name}`);
@@ -1048,7 +1148,7 @@ async function writeInitialMetrics(
         patternsLearned: 0,
         sessionsCompleted: 0
       },
-      _note: 'Metrics will update as you use Claude Flow. Run: npx @claude-flow/cli@latest daemon start'
+      _note: `Metrics will update as you use Claude Flow. Run: ${resolveCliDefault()} daemon start`
     };
     fs.writeFileSync(progressPath, JSON.stringify(progress, null, 2), 'utf-8');
     result.created.files.push('.claude-flow/metrics/v3-progress.json');
@@ -1112,7 +1212,7 @@ async function writeInitialMetrics(
       cvesFixed: 0,
       totalCves: 3,
       lastScan: null,
-      _note: 'Run: npx @claude-flow/cli@latest security scan'
+      _note: `Run: ${resolveCliDefault()} security scan`
     };
     fs.writeFileSync(auditPath, JSON.stringify(audit, null, 2), 'utf-8');
     result.created.files.push('.claude-flow/security/audit-status.json');
@@ -1512,7 +1612,7 @@ npx @claude-flow/cli@latest hooks worker dispatch --trigger optimize
 **Issues**: https://github.com/ruvnet/claude-flow/issues
 `;
 
-  fs.writeFileSync(capabilitiesPath, capabilities, 'utf-8');
+  fs.writeFileSync(capabilitiesPath, transformCliRefs(capabilities), 'utf-8');
   result.created.files.push('.claude-flow/CAPABILITIES.md');
 }
 
@@ -1533,7 +1633,9 @@ async function writeClaudeMd(
 
   // Use minimal version for minimal init, full version otherwise
   const isMinimal = !options.components.commands && !options.components.agents;
-  const content = isMinimal ? generateMinimalClaudeMd(options) : generateClaudeMd(options);
+  const content = transformCliRefs(
+    isMinimal ? generateMinimalClaudeMd(options) : generateClaudeMd(options)
+  );
 
   fs.writeFileSync(claudeMdPath, content, 'utf-8');
   result.created.files.push('CLAUDE.md');
@@ -1607,19 +1709,23 @@ function findSourceDir(type: 'skills' | 'commands' | 'agents', sourceBaseDir?: s
 }
 
 /**
- * Copy directory recursively
+ * Copy directory recursively.
+ * When a transform function is provided, text files (.md, .yaml, .yml, .sh, .txt)
+ * are read, transformed, and written instead of byte-copied.
  */
-function copyDirRecursive(src: string, dest: string): void {
+const TEXT_EXTS = new Set(['.md', '.yaml', '.yml', '.sh', '.txt', '.js', '.cjs', '.mjs', '.ts', '.json']);
+
+function copyDirRecursive(src: string, dest: string, transform?: (content: string) => string): void {
   fs.mkdirSync(dest, { recursive: true });
 
-  const entries = fs.readdirSync(src, { withFileTypes: true });
-
-  for (const entry of entries) {
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
     const srcPath = path.join(src, entry.name);
     const destPath = path.join(dest, entry.name);
 
     if (entry.isDirectory()) {
-      copyDirRecursive(srcPath, destPath);
+      copyDirRecursive(srcPath, destPath, transform);
+    } else if (transform && TEXT_EXTS.has(path.extname(entry.name))) {
+      fs.writeFileSync(destPath, transform(fs.readFileSync(srcPath, 'utf-8')), 'utf-8');
     } else {
       fs.copyFileSync(srcPath, destPath);
     }

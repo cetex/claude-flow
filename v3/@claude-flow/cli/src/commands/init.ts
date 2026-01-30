@@ -12,6 +12,7 @@ import {
   executeInit,
   executeUpgrade,
   executeUpgradeWithMissing,
+  executeUpgradeRefresh,
   DEFAULT_INIT_OPTIONS,
   MINIMAL_INIT_OPTIONS,
   FULL_INIT_OPTIONS,
@@ -685,26 +686,39 @@ const upgradeCommand: Command = {
       type: 'boolean',
       default: false,
     },
+    {
+      name: 'refresh',
+      short: 'r',
+      description: 'Refresh all generated files (agents, skills, commands, helpers, docs) with correct CLI command',
+      type: 'boolean',
+      default: false,
+    },
   ],
   action: async (ctx: CommandContext): Promise<CommandResult> => {
     const addMissing = (ctx.flags['add-missing'] || ctx.flags.addMissing) as boolean;
+    const refresh = ctx.flags.refresh as boolean;
 
     output.writeln();
     output.writeln(output.bold('Upgrading Claude Flow'));
-    if (addMissing) {
+    if (refresh) {
+      output.writeln(output.dim('Refreshing all generated files with current CLI command'));
+    } else if (addMissing) {
       output.writeln(output.dim('Updates helpers and adds any missing skills/agents/commands'));
     } else {
       output.writeln(output.dim('Updates helpers while preserving your existing data'));
     }
     output.writeln();
 
-    const spinner = output.createSpinner({ text: addMissing ? 'Upgrading and adding missing assets...' : 'Upgrading...' });
+    const spinnerText = refresh ? 'Refreshing generated files...' : addMissing ? 'Upgrading and adding missing assets...' : 'Upgrading...';
+    const spinner = output.createSpinner({ text: spinnerText });
     spinner.start();
 
     try {
-      const result = addMissing
-        ? await executeUpgradeWithMissing(ctx.cwd)
-        : await executeUpgrade(ctx.cwd);
+      const result = refresh
+        ? await executeUpgradeRefresh(ctx.cwd)
+        : addMissing
+          ? await executeUpgradeWithMissing(ctx.cwd)
+          : await executeUpgrade(ctx.cwd);
 
       if (!result.success) {
         spinner.fail('Upgrade failed');
@@ -774,6 +788,30 @@ const upgradeCommand: Command = {
 
       output.printSuccess('Your statusline helper has been updated to the latest version');
       output.printInfo('Existing metrics and learning data were preserved');
+
+      // Show reference files written by --refresh
+      if (refresh && result.referenceFiles && result.referenceFiles.length > 0) {
+        output.writeln();
+        output.printBox(
+          [
+            'The following files were NOT overwritten (they contain your customizations):',
+            '',
+            '  .claude/settings.json',
+            '  .mcp.json',
+            '',
+            'Reference copies with the latest defaults have been written to:',
+            '',
+            ...result.referenceFiles.map(f => `  ${f}`),
+            '',
+            'You can diff these against your existing files to merge any changes:',
+            '',
+            '  diff .claude/settings.json .claude/settings.refresh.json',
+            '  diff .mcp.json .mcp.refresh.json',
+          ].join('\n'),
+          'Manual merge needed'
+        );
+        output.writeln();
+      }
 
       // Show summary for --add-missing
       if (addMissing) {
